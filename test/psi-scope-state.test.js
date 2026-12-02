@@ -14,7 +14,7 @@
 
 const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
-const { loadProject, plain } = require('./helpers/gas');
+const { loadProject, plain, freezeClock } = require('./helpers/gas');
 
 const URLS = 'PERFORMANCE URLS';
 const LAB = 'PAGESPEED LAB';
@@ -294,6 +294,10 @@ describe('#179: incydent, ślad i komunikaty', () => {
     const przed = gas.importAnomaly_('GA4', { rows: 14, trigger: true, days: 1 }, gas.importLogHistory_(), teraz);
     assert.match(String(przed), /mediana 30/, 'warunek wstępny: profil GA4 ma pełne okno z medianą 30');
 
+    // Zegar zamrożony w pobliżu historii (#356): pomiar dopisuje wiersz i czyści log
+    // względem swojego `finishedAt`, a przy rzeczywistej dacie retencja 90 dni
+    // usuwa wrześniową historię i profil traci pełne okno (od 2026-11-30).
+    freezeClock(gas, 2026, 8, 17);
     gas.pomiarWydajnosciCykliczny();
 
     assert.ok(logRows(gas).some(r => r[1] === 'PERFORMANCE'), 'ślad pomiaru dopisany');
