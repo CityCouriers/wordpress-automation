@@ -1,0 +1,82 @@
+# Rozliczenie mutantów `scripts/quality/audit-head.js` i `audit-head-fetch.js` (#345)
+
+Oba pliki są nowe, więc nie ma kontroli zerowej (nie ma kodu sprzed zmiany): testy i pomiar powstały razem z kodem, a mutanty
+zabijano przed commitem. Testy: `test/audit-head.test.js`, `test/audit-head-fetch.test.js`, `test/audit-head-workflow.test.js`
+(ten ostatni nie ładuje skryptów, pilnuje workflow).
+
+## Pomiar
+
+Stryker, runner `command` (`node --test` na trzech plikach testów), `coverageAnalysis: off`, `timeoutMS` 60 s, własna konfiguracja na kopii
+poza drzewem roboczym (nie `stryker.config.json` z repozytorium: to konfiguracja potoku `src/*.gs` ze strażnikiem izolacji;
+precedens: [mutanty-apps-script-compare-318.md](mutanty-apps-script-compare-318.md)). Skrypty są w JavaScripcie i nie zapisują ani nie
+usuwają plików, ale pomiar na kopii wykonano mimo to. Windows 11, Node 24.15.0. Przed każdym startem zapas pamięci
+(limit zatwierdzenia minus zatwierdzone) co najmniej 20 GB; pomiary z 4 procesami (poniżej progu 8, bez zawiadamiania koordynatora).
+
+| Pomiar | Stan | Wynik |
+| --- | --- | --- |
+| 1. pierwszy (4 procesy) | pierwsza wersja kodu i testów | 428 mutantów: 36 ocalałych, 8 Timeout |
+| 2. po testach zabijających ocalałych i usunięciu martwego kodu | j.w. | 2 ocalałe (test uruchamiania jako skrypt nie przekazywał zmiennej aktywnego mutanta do procesu potomnego), 5 Timeout |
+| 3. po poprawkach z przeglądu „spróbuj to obejść” | kod jak w pomiarze 4 po kolejnych poprawkach testów | 8 ocalałych (granice wyrażeń regularnych, kolejność komentarzy, jeden równoważny zapis), 5 Timeout |
+| 4. jednoprocesowy (1 proces) | kod sha256 `f34683e68ff734ec88d1ea45d73527ac6cc0bca57a090a8d12c93741b50d4d99` | 479 mutantów: 473 zabite, 1 ocalały (warunek w `byCreation`), 5 Timeout; raport sha256 `127bd12418ae33b218e9ade741fe93f8c6b0de02173efd1fd46c579238da0321` |
+| **5. końcowy (4 procesy)** | kod j.w., testy `audit-head.test.js` sha256 `ae3a0dc0ac91be219fce1d38d801818e126a6976d3fc2bf1fb7d933367d219ee`, `audit-head-fetch.test.js` `60833f0c56bbb88831290d332615c06607c23843ecdadbb361a3f47fdab18a6f`, `audit-head-workflow.test.js` `2e1bb04eefc5d64748a052be7b168e7bec18e5c3a8684df88d519678793204ca` (kopia identyczna z drzewem, sprawdzone `cmp`) | **479 mutantów: 474 zabitych, 5 Timeout, 0 ocalałych**; raport sha256 `4e547b598f55fa4d6050aa2861147394b7140db885a49c0cf0252fcf05dc88e7` |
+
+Pliki kodu w pomiarach 4 i 5: `audit-head.js` sha256 `f34683e68ff734ec88d1ea45d73527ac6cc0bca57a090a8d12c93741b50d4d99`, `audit-head-fetch.js` sha256 `0242a32a40b3a6f3e3e06b7479c32b587d80962128336582554bd883d7b7edb5`.
+
+Pomiar 4 był przed dodaniem jednego testu (kolejność komentarzy o tym samym czasie); kod w pomiarach 4 i 5 jest ten sam.
+
+Poprawki kodu dla mutantów (kod martwy albo równoważny zastąpiono prostszym, zamiast uznawać mutanty za równoważne):
+- sprawdzenie liczby commitów poza łańcuchem scaleń było nieosiągalne (każdy commit PR jest przodkiem HEAD, a scalenie z łańcucha ma dokładnie
+  jednego rodzica w PR), więc usunięte;
+- `|| []` dla `match` zastąpione `matchAll`; `|| ''` w walidacji argumentów i `EXPECTED_HEAD` usunięte (`test(undefined)` i `String(undefined)` dają
+  wynik niepasujący, czyli tę samą czerwień); pętla `for` w `parseArgs` zastąpiona `forEach` (mutant `<=` był równoważny, mutanty `i--` dawały
+  pętle nieskończone).
+
+**Żaden mutant nie został uznany za równoważny**, więc osobny audyt równoważności nie jest potrzebny.
+
+## Timeouty
+
+Pięć mutantów kończy się limitem czasu: `scripts/quality/audit-head-fetch.js` 52:12 (puste ciało `for (;;)` w `editedById`), 58:9 (warunek
+`hasNextPage` bez negacji oraz zastąpiony `false`), `scripts/quality/audit-head.js` 99:23 (puste ciało `while (todo.length)` w `ancestorsIn`)
+i 112:31 (puste ciało `while (current !== verdict)` w `walkBaseMerges`). Trzy dowody wymagane regułą właściciela (pkt 7 sekcji „Mutacje najpierw”):
+
+- **(a) z kodu:** w czterech pętlach ciało nie zmienia stanu warunku (`todo`, `current` i `verdict` są stałe; `for (;;)` nie ma wyjścia). W mutantach 58:9
+  wyjście z pętli zależy od `hasNextPage`: testy w `audit-head.test.js` (`check()` i CLI) używają atrapy `gh`, która zawsze zwraca tę samą
+  stronę z `hasNextPage: false`, więc po zmianie warunku pętla nie kończy się dla wejścia z testu.
+- **(b) powtórka pojedynczo:** pomiar 4 (jeden proces, bez równoległości) zgłosił te same pięć mutantów jako Timeout.
+- **(c) ocena osobnego agenta** (świeży kontekst, tylko odczyt; kopie z wprowadzonym mutantem i każdy z 93 testów uruchomiony osobno z limitem
+  20 s, raport lokalny sha256 `199eef574da6543f552663b7fb0423dd75fedd2b8bb5db8e029dd1b638cbf30d`): wszystkie pięć to nieskończone pętle dla wejścia z testu
+  (werdykt TAK). Zastrzeżenie: mutanty 58:9 są też wykrywane szybko wyjątkiem w `audit-head-fetch.test.js` (atrapa wyczerpuje strony i
+  `JSON.parse(undefined)` rzuca), a limit czasu pochodzi z testów `check()`. Wykrycie jest więc realne także bez reguły o limicie czasu.
+
+## Przegląd „spróbuj to obejść”
+
+Zmiana dotyka kontroli CI, więc przeszła niezależny przegląd (osobny agent, tylko odczyt, świeży kontekst, dostał kod, workflow i jedno zdanie o tym,
+co kontrola ma zatrzymywać). Raport: [mutanty-audit-head-obejscie-345.md](mutanty-audit-head-obejscie-345.md) (kopia z zamienioną ścieżką
+katalogu tymczasowego; oryginał sha256 `71485b113b650447d89c786d2840e4ac32effab16cef508efa48da6819cc7996`). Wynik: 0 P0, 0 P1, 5 P2, 5 P3.
+
+| Uwaga | Poziom, rodzaj | Rozliczenie |
+| --- | --- | --- |
+| U1: późniejszy `/audit-changes` niepodpisany, niekanoniczny albo z komentarza edytowanego do postaci niebędącej komendą zostawiał zielone | P2, obejście | naprawione w tym PR: po werdykcie wzmianka o `/audit-changes` w dowolnej formie od uprawnionego autora albo edytowany komentarz ChatGPT daje czerwone (testy w `audit-head.test.js`) |
+| U2: zmiana bazy PR po werdykcie na HEAD zostawiała zielone | P2, obejście | naprawione: PR musi być skierowany do gałęzi domyślnej, inaczej czerwone |
+| U3: brak albo pusty `EXPECTED_HEAD` dawał zielone | P2, obejście | naprawione: wymagany pełny SHA, inaczej czerwone |
+| U4: nazwa pliku z nową linią i `::add-mask::` trafiała do logu jako polecenie runnera | P2 | naprawione: powód zawsze w jednej linii |
+| U5: nieaktualne zielone, gdy `reevaluate` nie ponowi przebiegu | P2 | zgłoszenie #378 (ograniczenie opisane w `audit-head.md`) |
+| U6: `/audit-changes` bez `created_at` dawał zielone | P3, obejście | naprawione: brak poprawnej daty komendy to czerwone, remis rozstrzyga `id` |
+| U7a: `reevaluate` czeka 300 s na przebieg z tej samej grupy współbieżności | P3 | zgłoszenie #379 |
+| U7b–d: scalenie z co najmniej 300 plikami, odwrócone rodzice, dwa SHA w werdykcie | P3, fałszywa czerwień | zamierzone (fail-closed), opisane w `audit-head.md` |
+| U8: komentarz dowolnego użytkownika wypiera oczekujący przebieg nowego HEAD | P3 | zgłoszenie #380 |
+| U9: REST `updated_at` jako dodatkowy znacznik edycji | P3 | zgłoszenie #381 |
+| U10: `OWNER`/`MEMBER`/`COLLABORATOR` nie oznacza prawa zapisu | P3 | ograniczenie opisane w `audit-head.md` (ten sam model ma bramka zgłoszeń) |
+
+Założenia o API, których nie dało się sprawdzić bez przebiegu na żywo (do potwierdzenia w AC-3): `GET /commits/<sha>` dla scalenia zwraca pliki względem
+pierwszego rodzica; `head_sha` przebiegu `pull_request_target` to HEAD PR; `lastEditedAt` ustawia się także przy edycji przez API.
+
+## Czego nie rozliczono
+
+- Pomiar dotyczy Windows; wynik testów na Linuksie to CI (te same testy, bez zależności od platformy; test uruchamiania jako skrypt używa `process.execPath`).
+- Przebieg próbny na żywo (AC-3) wymaga scalonego workflow i werdyktu od aplikacji ChatGPT; procedura w [audit-head.md](audit-head.md).
+
+## Kopie pomiarowe
+
+Kopia pomiarowa poza drzewem roboczym (jedna, z raportami i katalogiem `.stryker-tmp`) zostaje zgłoszona do usunięcia po zakończeniu pomiaru
+(decyzja właściciela z 2026-11-22).

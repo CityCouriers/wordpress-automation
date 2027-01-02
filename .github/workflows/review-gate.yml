@@ -16,6 +16,12 @@ name: Review gate
 # Codex (chatgpt-codex-connector) only posts comments, so it is reported for
 # information and does not block.
 #
+# `audit-head` (#345) is a separate check on the same trigger: green only when a
+# valid, unedited `/audit-ok` from ChatGPT names the full SHA of a PR commit and
+# that commit is the head, or only merges of the base branch (touching no PR file,
+# leaving the PR changes identical) lead from it to the head. Contract, limits and
+# verification: docs/quality/audit-head.md. It does not change `review-ack`.
+#
 # How the check reaches the PR: the `review-ack` job runs on pull_request_target
 # events, so its result is attached to the PR head like any other job. Comment
 # events run on the default branch and cannot attach a job to the PR head, so
@@ -32,9 +38,11 @@ name: Review gate
 
 on:
   pull_request_target:
-    types: [opened, reopened, synchronize, review_requested, review_request_removed]
+    types: [opened, reopened, synchronize, edited, ready_for_review, review_requested, review_request_removed]
   issue_comment:
-    types: [created]
+    # audit-head: a verdict stays valid only while its comment exists unedited, so
+    # edits and deletions re-evaluate the head just like new comments.
+    types: [created, edited, deleted]
   workflow_dispatch:
     inputs:
       pr:
@@ -83,19 +91,69 @@ jobs:
       - name: Evaluate
         run: node scripts/quality/review-ack.js --pr "$PR"
 
+  audit-head:
+    name: audit-head
+    if: github.event_name == 'pull_request_target'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read # head_sha przebiegu = HEAD ze zdarzenia (payload head PR nie jest czytany)
+      contents: read
+      issues: read # komentarze PR-a (werdykty /audit-ok, /audit-changes)
+      pull-requests: read # PR, jego commity i komentarze (GraphQL)
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      PR: ${{ github.event.pull_request.number }}
+      REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.run_id }}
+    steps:
+      # pull_request_target checks out the BASE branch by default, so these are
+      # main's scripts, never code from the PR.
+      - name: Checkout gate scripts (base branch)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/quality/audit-head.js
+            scripts/quality/audit-head-fetch.js
+            scripts/quality/issue-audit-fetch.js
+            scripts/quality/issue-audit-gate.js
+            scripts/quality/issue-audit-sides.js
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      # The event's head is the head_sha of this very run (a rerun keeps it), so an
+      # evaluation of a newer head than the event's is red instead of attached to
+      # the wrong commit. Logic and unit tests: scripts/quality/audit-head.js
+      # (test/audit-head.test.js).
+      - name: Evaluate
+        run: |
+          set -euo pipefail
+          EXPECTED_HEAD="$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq '.head_sha')"
+          export EXPECTED_HEAD
+          node scripts/quality/audit-head.js --pr "$PR"
+
   reevaluate:
     name: reevaluate
-    # Comments re-run the evaluation only when they come from people who can
+    # New comments re-run the evaluation only when they come from people who can
     # acknowledge (owner/members/collaborators), the Claude app, or the review
     # bots (a new bot comment must invalidate an earlier acknowledgment).
     # Anyone else cannot burn Actions minutes by commenting.
+    # Edits and deletions are NOT filtered by the author of the comment (nor by
+    # who edits or deletes it): an audit verdict stops being valid when its
+    # comment changes or disappears, whoever did it (#345).
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
-       (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) ||
+       (contains(fromJSON('["edited","deleted"]'), github.event.action) ||
+        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) ||
         contains(fromJSON('["claude[bot]","copilot-pull-request-reviewer[bot]","chatgpt-codex-connector[bot]"]'), github.event.comment.user.login)))
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     permissions:
       actions: write # ponowne uruchomienie przebiegu review-ack (POST .../rerun)
       pull-requests: read # odczyt head PR-a, żeby ponowić przebieg dokładnie dla tego commitu
@@ -119,10 +177,19 @@ jobs:
             echo "::warning::No pull_request_target run found for PR #$PR head ${head_sha:0:7}; push a commit or re-request review to create one."
             exit 0
           fi
-          status="$(gh api "repos/$REPO/actions/runs/$run_id" --jq '.status')"
+          # A rerun is refused while the run is in progress, and skipping it would leave
+          # a result computed before this comment (stale green after an edited or deleted
+          # verdict). Wait for the run to finish, then re-run it; a run that does not
+          # finish fails this job instead of leaving a stale result unnoticed.
+          status=""
+          for _ in $(seq 1 30); do
+            status="$(gh api "repos/$REPO/actions/runs/$run_id" --jq '.status')"
+            if [ "$status" = "completed" ]; then break; fi
+            sleep 10
+          done
           if [ "$status" != "completed" ]; then
-            echo "Run $run_id is still $status; it will pick up the current state on its own."
-            exit 0
+            echo "::error::Run $run_id is still $status after 300 s; re-evaluation not started. Start Review gate manually (workflow_dispatch) for PR #$PR."
+            exit 1
           fi
           gh api -X POST "repos/$REPO/actions/runs/$run_id/rerun" >/dev/null
           echo "Re-running review-ack (run $run_id) for PR #$PR at ${head_sha:0:7}: https://github.com/$REPO/actions/runs/$run_id" | tee -a "$GITHUB_STEP_SUMMARY"
