@@ -90,6 +90,48 @@ describe('readComments', () => {
     assert.equal(read({ ...base, performed_via_github_app: null })[0].app, '');
   });
 
+  test('author_association: tylko znane wartości API (każda z osobna poprawna), inny napis albo pusty to błąd odczytu, nie „nieuprawniony”', () => {
+    const base = rest[0][0];
+    const read = association => readComments(REPO, 7, fakeGh({
+      routes: { [`repos/${REPO}/issues/7/comments?per_page=100`]: [[{ ...base, author_association: association }]] },
+      graphqlPages: [gqlPage([])]
+    }))[0].authorAssociation;
+    for (const known of ['OWNER', 'MEMBER', 'COLLABORATOR', 'CONTRIBUTOR', 'FIRST_TIMER', 'FIRST_TIME_CONTRIBUTOR', 'MANNEQUIN', 'NONE']) assert.equal(read(known), known);
+    for (const bad of ['', 'ORG_ADMIN', 'member', ' MEMBER', null, 1]) assert.throws(() => read(bad), /comment\.author_association/, JSON.stringify(bad));
+  });
+
+  test('kolejność odczytu: najpierw REST (treść), potem GraphQL (edycja); edycja między odczytami nie daje starej treści z „nieedytowany”', () => {
+    const gh = fakeGh({ routes: { [`repos/${REPO}/issues/7/comments?per_page=100`]: [[]] }, graphqlPages: [gqlPage([])] });
+    readComments(REPO, 7, gh);
+    assert.deepEqual(gh.calls.map(args => args.includes('graphql')), [false, true]);
+  });
+
+  test('stronicowanie GraphQL: pageInfo, hasNextPage (wartość logiczna), endCursor przy następnej stronie i nodes są wymagane (bez zapętlenia na pierwszej stronie)', () => {
+    const read = page => readComments(REPO, 7, fakeGh({ routes: { [`repos/${REPO}/issues/7/comments?per_page=100`]: [[]] }, graphqlPages: [page, gqlPage([])] }));
+    const page = info => ({ data: { repository: { pullRequest: { comments: { pageInfo: info, nodes: [] } } } } });
+    assert.deepEqual(read(page({ hasNextPage: false })), []);
+    assert.deepEqual(read(page({ hasNextPage: true, endCursor: 'C1' })), []);
+    assert.throws(() => read(page({ hasNextPage: true, endCursor: null })), /pageInfo\.endCursor/);
+    assert.throws(() => read(page({ hasNextPage: true, endCursor: '' })), /pageInfo\.endCursor/);
+    assert.throws(() => read(page({ hasNextPage: true })), /pageInfo\.endCursor/);
+    assert.throws(() => read(page({})), /pageInfo\.hasNextPage/);
+    assert.throws(() => read(page({ hasNextPage: 'false' })), /pageInfo\.hasNextPage/);
+    assert.throws(() => read(page({ hasNextPage: null })), /pageInfo\.hasNextPage/);
+    assert.throws(() => read(page(undefined)), /pola pageInfo/);
+    assert.throws(() => read({ data: { repository: { pullRequest: { comments: { pageInfo: { hasNextPage: false } } } } } }), /pola nodes/);
+  });
+
+  test('powtórzony databaseId w GraphQL (także dwa razy null) to nieznany znacznik edycji, nie ostatni wpis', () => {
+    const edits = nodes => readComments(REPO, 7, fakeGh({
+      routes: { [`repos/${REPO}/issues/7/comments?per_page=100`]: [rest[0].slice(0, 1)] },
+      graphqlPages: [gqlPage(nodes)]
+    }))[0].lastEditedAt;
+    assert.equal(edits([{ databaseId: 1, lastEditedAt: null }]), '');
+    assert.equal(edits([{ databaseId: 1, lastEditedAt: '2026-12-28T11:00:00Z' }, { databaseId: 1, lastEditedAt: null }]), 'unknown');
+    assert.equal(edits([{ databaseId: 1, lastEditedAt: null }, { databaseId: 1, lastEditedAt: null }]), 'unknown');
+    assert.equal(edits([{ databaseId: 1, lastEditedAt: null }, { databaseId: 1, lastEditedAt: null }, { databaseId: 1, lastEditedAt: null }]), 'unknown');
+  });
+
   test('zapytania GraphQL: numer PR jako liczba (-F), kursor jako napis (-f) dopiero od drugiej strony', () => {
     const gh = fakeGh({
       routes: { [`repos/${REPO}/issues/7/comments?per_page=100`]: [[]] },
@@ -152,6 +194,25 @@ describe('filesOf i granica niepełnej listy', () => {
     for (const response of [{}, { files: null }, { files: undefined }, { files: 'a' }, { files: {} }, null, undefined]) {
       assert.throws(() => filesOf(response), /pola files/, JSON.stringify(response));
     }
+  });
+
+  test('pusta nazwa pliku to błąd odczytu; przeniesiony albo skopiowany plik wymaga niepustej poprzedniej nazwy, inne statusy jej nie wymagają', () => {
+    assert.throws(() => filesOf({ files: [{ filename: '', status: 'added' }] }), /file\.filename/);
+    for (const status of ['renamed', 'copied']) {
+      assert.equal(filesOf({ files: [{ filename: 'n', status, previous_filename: 'o' }] }).files[0].previous_filename, 'o');
+      assert.throws(() => filesOf({ files: [{ filename: 'n', status }] }), /file\.previous_filename/, status);
+      assert.throws(() => filesOf({ files: [{ filename: 'n', status, previous_filename: '' }] }), /file\.previous_filename/, status);
+      assert.throws(() => filesOf({ files: [{ filename: 'n', status, previous_filename: null }] }), /file\.previous_filename/, status);
+    }
+    for (const status of ['added', 'modified', 'removed', 'changed']) assert.equal(filesOf({ files: [{ filename: 'n', status }] }).files[0].previous_filename, undefined);
+  });
+
+  test('pusta łatka to brak łatki (plik identyfikuje blob), niepusta zostaje, brak zostaje brakiem', () => {
+    const patchOf = patch => filesOf({ files: [{ filename: 'a', status: 'modified', patch, sha: 'b' }] }).files[0].patch;
+    assert.equal(patchOf(''), undefined);
+    assert.equal(patchOf('@@\n+x'), '@@\n+x');
+    assert.equal(patchOf(undefined), undefined);
+    assert.equal(patchOf(null), null);
   });
 
   test('plik bez nazwy albo statusu to błąd odczytu; pola opcjonalne (łatka, blob, poprzednia nazwa) mogą nie występować', () => {

@@ -743,6 +743,8 @@ describe('brak pola w odpowiedzi API nie jest potwierdzeniem (audyt rundy 1): pa
     assert.equal(check(REPO, '7', ENV, gh({ nodes, extra: [later({ author_association: 'NONE' })] })).ok, true);
     red(check(REPO, '7', ENV, gh({ nodes, extra: [later({ author_association: 'MEMBER' })] })), /mógł go cofnąć/);
     red(check(REPO, '7', ENV, gh({ nodes, extra: [withoutKey(later(), 'author_association')] })), /błąd odczytu stanu PR: .*author_association/);
+    // nieznana wartość (nie „nieuprawniony”): także czerwone
+    for (const bad of ['', 'ORG_ADMIN']) red(check(REPO, '7', ENV, gh({ nodes, extra: [later({ author_association: bad })] })), /błąd odczytu stanu PR: .*author_association/);
   });
 
   test('późniejszy komentarz: brak treści, daty albo aplikacji to czerwone, komplet pól z jawnym null zielony', () => {

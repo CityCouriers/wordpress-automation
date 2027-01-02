@@ -44,14 +44,18 @@ wymaganego pola …`), a `check()` zamienia to na czerwony wynik:
 | Pole | Brak pola, `null` albo zły typ | Uzasadnienie |
 | --- | --- | --- |
 | `files` (`compare`, commit scalenia) | błąd odczytu; poprawne `[]` jest kompletne | brak listy to nie „scalenie nie dotknęło plików” |
-| `filename`, `status` pliku | błąd odczytu | plik bez nazwy nie zostałby porównany ani dopasowany do plików PR |
-| `patch`, `sha` (blob), `previous_filename` pliku | opcjonalne z definicji API; plik bez łatki i bez bloba jest czerwony | binarne i duże pliki nie mają łatki |
+| `filename` (niepusta), `status` pliku | błąd odczytu | plik bez nazwy nie zostałby porównany ani dopasowany do plików PR |
+| `previous_filename` przy statusie `renamed` i `copied` | wymagana niepusta; przy innych statusach opcjonalna | scalenie dotykające starej ścieżki musi być wykryte |
+| `patch`, `sha` (blob) pliku | opcjonalne z definicji API; pusta łatka liczy się jak brak łatki; plik bez łatki i bez bloba jest czerwony | binarne i duże pliki nie mają łatki |
 | `lastEditedAt` (GraphQL) | tylko jawny `null` to brak edycji; brak pola, pusty napis, zły typ i brak węzła to `unknown` (czerwone) | |
-| `id`, `body`, `author_association`, `created_at` komentarza | błąd odczytu | komentarz bez treści albo bez uprawnienia nie może być pominięty jako „nie cofa werdyktu” |
+| `id`, `body`, `created_at` komentarza; `author_association` (tylko znane wartości API: OWNER, MEMBER, COLLABORATOR, CONTRIBUTOR, FIRST_TIMER, FIRST_TIME_CONTRIBUTOR, MANNEQUIN, NONE) | błąd odczytu; nieznany napis to nie „nieuprawniony”, tylko brak danych | komentarz bez treści albo bez uprawnienia nie może być pominięty jako „nie cofa werdyktu” |
 | `performed_via_github_app` komentarza | jawny `null` (komentarz z `gh` albo przeglądarki) poprawny, brak pola błąd odczytu; obiekt bez `name` błąd | decyduje o stronie komentarza |
+| GraphQL: `pageInfo`, `hasNextPage` (wartość logiczna), `endCursor` (niepusty przy następnej stronie), `nodes`; powtórzony `databaseId` | błąd odczytu; powtórzony identyfikator to znacznik nieznany | bez walidacji czytałoby się pierwszą stronę w kółko albo pomijało komentarze |
 | `sha`, `parents` (i `sha` rodzica) commitu PR | błąd odczytu | brak rodziców nie znaczy „commit bez rodziców” |
 | `head.sha`, `base.ref`, `commits`, `default_branch`, `object.sha` bazy | błąd odczytu | |
 | `body` PR | jawny `null` to pusta treść, brak pola błąd odczytu | treść decyduje o podpisie ChatGPT (warunek 3) |
+
+Kolejność odczytu: najpierw REST (treść komentarzy), potem GraphQL (edycja), żeby edycja między odczytami dawała nową treść ze znacznikiem edycji, a nie starą treść z „nieedytowany”.
 
 Pola potwierdzono na żywej odpowiedzi API (komentarze, PR, commity, commit): wszystkie wymagane pola występują zawsze, a `null` tylko tam, gdzie tabela go dopuszcza.
 
@@ -105,6 +109,7 @@ idzie przez ochronę `main`, nie przez `needs`.
   następnego zdarzenia, a czerwony jest tylko job `reevaluate` (przebieg z gałęzi domyślnej, niepodpięty do PR). Ma znaczenie dopiero,
   gdy kontrola stanie się wymagana; do tego czasu jest informacyjna. Śledzone osobnym zgłoszeniem.
 - **Uprawnienia autora werdyktu**: `OWNER`, `MEMBER`, `COLLABORATOR` nie oznacza prawa zapisu; ten sam model ma bramka audytu zgłoszeń.
+- **Treść recenzji PR nie jest czytana** (tylko komentarze do PR): `/audit-changes` wpisane w recenzji nie cofnie werdyktu (#383). **Liczba plików nie jest porównywana z `changed_files` PR** (#384).
 - **Limity API**: do 250 commitów PR i 300 plików w odpowiedzi; powyżej kontrola jest czerwona (niepełne dane).
 - **Znacznik czasu werdyktu nie jest porównywany z czasem commitu**; werdykt wiąże się z commitem przez SHA.
 - **Wyciszenia nie ma**: kontrola niczego nie blokuje, dopóki nie jest wymagana; czerwona `audit-head` na PR-ze bez werdyktu jest

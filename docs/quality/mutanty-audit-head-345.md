@@ -25,6 +25,11 @@ Pliki kodu w pomiarach 4 i 5 (pomiar 6 poniżej zmienił tylko `audit-head-fetch
 | 6. runda 2 audytu GPT (4 procesy, cały zakres) | po poprawce braków pól (niżej): `audit-head-fetch.js` sha256 `920075c9be786c6efd5d34d6b34ec0138c5d31ae7523b389e66b4d6fd72a26b1`, `audit-head.js` bez zmian (`f34683e6…4d99`), testy `audit-head-fetch.test.js` `6f29c170d41763a92f76446302e06b579ea008e9c7bd6198850137f355733de2`, `audit-head.test.js` `0223dabb776b75882650bd0d7bf9f21db88def4dbd0b34ad4ce96a05ae51bead`, `audit-head-workflow.test.js` bez zmian (kopia identyczna z drzewem, `cmp`) | **525 mutantów: 520 zabitych, 5 Timeout, 0 ocalałych**; raport sha256 `0a645183dd5b2768e66dbeb72a4db02771c67f7261273a9203f6491d1f01a6dc` |
 | 6a. powtórka jednoprocesowa samego `audit-head-fetch.js` | j.w. | 162 mutanty: 159 zabitych, 3 Timeout (te same co w pomiarze 6), 0 ocalałych; raport sha256 `2173ea96c62b4f291757f6cf46140fbd48cf75a6bb1fa531683d74cf9d934dce` |
 
+| 7. runda 2, po drugim utwardzeniu (przegląd niezależny: `author_association` tylko znane wartości, kolejność odczytu REST przed GraphQL, walidacja `pageInfo`, `previous_filename` przy `renamed`/`copied`, niepusta nazwa, pusta łatka jako brak, powtórzony `databaseId`) | `audit-head-fetch.js` sha256 `5745c18d59a3e663fdefa08c223c0a5acf3fc67ece797b54e999fb356ecd2bf8`, `audit-head.js` bez zmian, testy `audit-head-fetch.test.js` `2e806c92b1216840a480a5f678d06190383faeecc2ef8a85da4ccc2124596958`, `audit-head.test.js` `d07dc95c1acadab0698f9989e005f60fb4f80316a9e7dda6b0d9edcea83a5fb6`, `audit-head-workflow.test.js` bez zmian (kopia identyczna z drzewem, `cmp`) | **564 mutanty: 561 zabitych, 3 Timeout, 0 ocalałych**; raport sha256 `17e5c3fe092a2f077b62ceccc673f3bad5588d6e17eb86b65d4afda83464685d` |
+| 7a. powtórka jednoprocesowa samego `audit-head-fetch.js` | j.w. | 201 mutantów: 200 zabitych, 1 Timeout (wiersz 82:12, puste ciało `for (;;)`), 0 ocalałych; raport sha256 `659672a2e48afe34ed2f43921a68946d476e296d9420ae5982a6e93fcf21e08b` |
+
+Po walidacji `pageInfo` dwa timeouty `hasNextPage` (pomiar 6) są wykrywane błędem odczytu, więc zostają trzy timeouty, wszystkie z pustym ciałem pętli (`audit-head-fetch.js` 82:12, `audit-head.js` 99:23 i 112:31).
+
 Pierwszy bieg pomiaru 6 pozostawił jednego ocalałego (etykieta błędu `performed_via_github_app.name`, napis niesprawdzany w teście); zabity asercją na komunikat, pomiar powtórzono na stanie końcowym (wiersz 6).
 
 Pomiar 4 był przed dodaniem jednego testu (kolejność komentarzy o tym samym czasie); kod w pomiarach 4 i 5 jest ten sam.
@@ -56,6 +61,8 @@ i 112:31 (puste ciało `while (current !== verdict)` w `walkBaseMerges`). Trzy d
   20 s, raport lokalny sha256 `199eef574da6543f552663b7fb0423dd75fedd2b8bb5db8e029dd1b638cbf30d`): wszystkie pięć to nieskończone pętle dla wejścia z testu
   (werdykt TAK). Zastrzeżenie: mutanty 58:9 są też wykrywane szybko wyjątkiem w `audit-head-fetch.test.js` (atrapa wyczerpuje strony i
   `JSON.parse(undefined)` rzuca), a limit czasu pochodzi z testów `check()`. Wykrycie jest więc realne także bez reguły o limicie czasu.
+
+**Stan po rundzie 2.** Po walidacji `pageInfo` (pomiar 7) zostają trzy timeouty z pustym ciałem pętli: `audit-head-fetch.js` 82:12, `audit-head.js` 99:23 i 112:31. Dowody (a) i (b) jak wyżej (powtórka jednoprocesowa: wiersz 7a oraz pomiar 4). Dowód (c): niezależny przegląd rundy 2 (HEAD `3286952`, raport lokalny sha256 `b6ad329ba4d9714b3b6833786625203afbc0590d02259474dae0685f3a625899`) potwierdził wykonaniem, że przy pustym ciele `for (;;)` zawiesza się 20 testów i żaden nie kończy się błędem, a oba dawne mutanty `hasNextPage` były też wykrywane szybko błędem (po walidacji `pageInfo` nie są już limitem czasu). Ten przegląd dotyczył kodu sprzed drugiego utwardzenia; ocena trzech pozostałych pętli na bieżącym HEAD jest w przeglądzie delty (niżej).
 
 ## Przegląd „spróbuj to obejść”
 

@@ -43,6 +43,11 @@ const COMMENTS_QUERY = `
 const isString = value => typeof value === 'string';
 const isObject = value => value !== null && typeof value === 'object';
 const orNull = test => value => value === null || test(value);
+const isNonEmpty = value => isString(value) && value !== '';
+// Zamknięty zbiór wartości `author_association` w API GitHuba; inny napis to brak danych, nie „nieuprawniony”.
+const ASSOCIATIONS = ['OWNER', 'MEMBER', 'COLLABORATOR', 'CONTRIBUTOR', 'FIRST_TIMER', 'FIRST_TIME_CONTRIBUTOR', 'MANNEQUIN', 'NONE'];
+// Statusy pliku, przy których API podaje poprzednią nazwę.
+const MOVED = ['renamed', 'copied'];
 
 /** Pole wymagane: brak albo zły typ to błąd odczytu (czerwone), nigdy wartość domyślna. */
 function field(object, key, test, what) {
@@ -79,20 +84,26 @@ function editedById(repo, pr, gh) {
     // Kursor jako surowy napis (-f): -F rzutowałby wartość wyglądającą na liczbę.
     if (cursor) args.push('-f', 'cursor=' + cursor);
     const page = JSON.parse(gh(args)).data.repository.pullRequest.comments;
-    page.nodes.forEach(node => edited.set(node.databaseId, node.lastEditedAt));
-    if (!page.pageInfo.hasNextPage) return edited;
-    cursor = page.pageInfo.endCursor;
+    // Powtórzony identyfikator to brak pewności, który wpis jest właściwy: nieznany (czerwone).
+    field(page, 'nodes', Array.isArray, 'nodes').forEach(node => edited.set(node.databaseId, edited.has(node.databaseId) ? undefined : node.lastEditedAt));
+    const info = field(page, 'pageInfo', isObject, 'pageInfo');
+    if (!field(info, 'hasNextPage', value => typeof value === 'boolean', 'pageInfo.hasNextPage')) return edited;
+    cursor = field(info, 'endCursor', isNonEmpty, 'pageInfo.endCursor');
   }
 }
 
-/** Komentarze REST ze znacznikiem edycji z GraphQL; brak znacznika (także pola) = nieznany. */
+/**
+ * Komentarze REST ze znacznikiem edycji z GraphQL; brak znacznika (także pola) = nieznany.
+ * Najpierw REST (treść), potem GraphQL (edycja): edycja między odczytami daje nową treść
+ * ze znacznikiem edycji, nie starą treść z „nieedytowany”.
+ */
 function readComments(repo, pr, gh) {
-  const edited = editedById(repo, pr, gh);
   const pages = JSON.parse(gh(['api', '--paginate', '--slurp', `repos/${repo}/issues/${pr}/comments?per_page=100`]));
+  const edited = editedById(repo, pr, gh);
   return [].concat(...pages).map(comment => ({
     id: field(comment, 'id', Number.isInteger, 'comment.id'),
     body: field(comment, 'body', isString, 'comment.body'),
-    authorAssociation: field(comment, 'author_association', isString, 'comment.author_association'),
+    authorAssociation: field(comment, 'author_association', value => ASSOCIATIONS.includes(value), 'comment.author_association'),
     createdAt: field(comment, 'created_at', isString, 'comment.created_at'),
     app: appName(comment),
     lastEditedAt: editedOf(edited, comment.id)
@@ -111,10 +122,11 @@ function readCommits(repo, pr, gh) {
 /** Plik z odpowiedzi API w kształcie, który czyta ocena. */
 function fileEntry(file) {
   return {
-    filename: field(file, 'filename', isString, 'file.filename'),
+    filename: field(file, 'filename', isNonEmpty, 'file.filename'),
     status: field(file, 'status', isString, 'file.status'),
-    previous_filename: file.previous_filename,
-    patch: file.patch,
+    previous_filename: MOVED.includes(file.status) ? field(file, 'previous_filename', isNonEmpty, 'file.previous_filename') : file.previous_filename,
+    // Pusta łatka nie jest treścią zmiany: plik jest wtedy identyfikowany blobem.
+    patch: file.patch === '' ? undefined : file.patch,
     sha: file.sha
   };
 }
