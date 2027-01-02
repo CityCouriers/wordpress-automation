@@ -62,7 +62,7 @@ i 112:31 (puste ciało `while (current !== verdict)` w `walkBaseMerges`). Trzy d
   (werdykt TAK). Zastrzeżenie: mutanty 58:9 są też wykrywane szybko wyjątkiem w `audit-head-fetch.test.js` (atrapa wyczerpuje strony i
   `JSON.parse(undefined)` rzuca), a limit czasu pochodzi z testów `check()`. Wykrycie jest więc realne także bez reguły o limicie czasu.
 
-**Stan po rundzie 2.** Po walidacji `pageInfo` (pomiar 7) zostają trzy timeouty z pustym ciałem pętli: `audit-head-fetch.js` 82:12, `audit-head.js` 99:23 i 112:31. Dowody (a) i (b) jak wyżej (powtórka jednoprocesowa: wiersz 7a oraz pomiar 4). Dowód (c): niezależny przegląd rundy 2 (HEAD `3286952`, raport lokalny sha256 `b6ad329ba4d9714b3b6833786625203afbc0590d02259474dae0685f3a625899`) potwierdził wykonaniem, że przy pustym ciele `for (;;)` zawiesza się 20 testów i żaden nie kończy się błędem, a oba dawne mutanty `hasNextPage` były też wykrywane szybko błędem (po walidacji `pageInfo` nie są już limitem czasu). Ten przegląd dotyczył kodu sprzed drugiego utwardzenia; ocena trzech pozostałych pętli na bieżącym HEAD jest w przeglądzie delty (niżej).
+**Stan po rundzie 2.** Po walidacji `pageInfo` (pomiar 7) zostają trzy timeouty z pustym ciałem pętli: `audit-head-fetch.js` 82:12, `audit-head.js` 99:23 i 112:31. Dowody (a) i (b) jak wyżej (powtórka jednoprocesowa: wiersz 7a oraz pomiar 4). Dowód (c): niezależny przegląd rundy 2 (HEAD `3286952`, raport lokalny sha256 `b6ad329ba4d9714b3b6833786625203afbc0590d02259474dae0685f3a625899`) potwierdził wykonaniem, że przy pustym ciele `for (;;)` zawiesza się 20 testów i żaden nie kończy się błędem, a oba dawne mutanty `hasNextPage` były też wykrywane szybko błędem (po walidacji `pageInfo` nie są już limitem czasu). Ten przegląd dotyczył kodu sprzed drugiego utwardzenia. Dla bieżącego HEAD `bcd905f` dowód (c) wydał osobny przegląd delty (raport lokalny sha256 `8d751c7587639351d809e1c9425f448aa390845b554da244bf41ff669b4f2755`): wszystkie trzy mutanty (82:12, 99:23, 112:31) to nieskończone pętle dla wejścia z testu (werdykt TAK); każdy z 120 testów uruchomiony osobno z limitem 20 s, zawiesza się odpowiednio 24, 34 i 32 testy, żaden test nie kończy się błędem zamiast zawieszeniem.
 
 ## Przegląd „spróbuj to obejść”
 
@@ -86,6 +86,17 @@ katalogu tymczasowego; oryginał sha256 `71485b113b650447d89c786d2840e4ac32effab
 
 Założenia o API, których nie dało się sprawdzić bez przebiegu na żywo (do potwierdzenia w AC-3): `GET /commits/<sha>` dla scalenia zwraca pliki względem
 pierwszego rodzica; `head_sha` przebiegu `pull_request_target` to HEAD PR; `lastEditedAt` ustawia się także przy edycji przez API.
+
+## Przegląd rundy 2
+
+Niezależne przeglądy po audycie GPT rundy 1 (osobne przebiegi, świeży kontekst, tylko odczyt):
+
+| Przegląd | Wynik | Rozliczenie |
+| --- | --- | --- |
+| HEAD `3286952` (raport lokalny sha256 `b6ad329ba4d9714b3b6833786625203afbc0590d02259474dae0685f3a625899`) | 0 P0, 0 P1, 1 P2, 6 P3 | naprawione w PR (`bcd905f`): znane wartości `author_association`, kolejność odczytu REST przed GraphQL, walidacja `pageInfo`, `previous_filename` przy `renamed`/`copied`, niepusta nazwa pliku i pusta łatka jako brak, powtórzony `databaseId`; osobne zgłoszenia: #383 (treść recenzji PR), #384 (`changed_files`) |
+| delta `3286952..bcd905f` (raport lokalny sha256 `8d751c7587639351d809e1c9425f448aa390845b554da244bf41ff669b4f2755`) | 0 P0, 0 P1, 0 P2, 2 P3 | brak fałszywej czerwieni na żywym API (1031 komentarzy, 414 komentarzy do kodu, `compare` z 251 plikami) i brak nowego fail-open; osobne zgłoszenia: #385 (powtarzający się `endCursor` zapętla odczyt do limitu czasu jobu, wynik i tak czerwony), #386 (status `copied` a `previous_filename`, niezweryfikowane) |
+
+Uwaga informacyjna z przeglądu delty: tytuł testu „pusta łatka to łatka” w `test/audit-head.test.js` dotyczy `evaluate()` z danymi podanymi wprost, a ścieżka z API (`fileEntry`) traktuje pustą łatkę jak brak łatki; oba zachowania są poprawne i osobno przetestowane.
 
 ## Czego nie rozliczono
 
