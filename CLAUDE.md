@@ -143,9 +143,15 @@ skryptach przechodzą na polski przy okazji kolejnych zmian, bez masowego tłuma
   ze stage'a.
 - Trzy punkty kontrolne, zawsze: testy lokalnie przed commitem, CI przed merge'em, workflow deployu
   przed `clasp push`. Nigdy nie omijaj jednego, żeby dotrzeć do następnego.
+- Job `audit-head` w `.github/workflows/review-gate.yml` (#345, informacyjny, niewymagany przez ochronę `main`): zielony tylko wtedy,
+  gdy ważny werdykt `/audit-ok` od ChatGPT obejmuje aktualny HEAD PR (ten sam commit albo same scalenia `main` bez zmiany plików PR,
+  zmiany PR identyczne). **Wyjątek od ponownego audytu GPT po samym wciągnięciu `main` działa wyłącznie przy zielonej `audit-head`
+  na aktualnym HEAD**, nigdy na podstawie deklaracji; czerwona znaczy nowy werdykt na nowym HEAD. Werdykt podaje jedno pełne SHA
+  commitu PR. Kontrakt i ograniczenia: [docs/quality/audit-head.md](docs/quality/audit-head.md).
 - Same bramki też są testowane: `test/coverage-gate.test.js`, `test/apps-script-compare.test.js`,
   `test/review-ack.test.js`, `test/pr-template.test.js`, `test/issue-audit-gate.test.js`
-  (z `test/issue-audit-sides.test.js` i `test/issue-audit-fetch.test.js`).
+  (z `test/issue-audit-sides.test.js` i `test/issue-audit-fetch.test.js`), `test/audit-head.test.js`
+  (z `test/audit-head-fetch.test.js` i `test/audit-head-workflow.test.js`).
 - Standardy: [docs/quality/testing-standard.md](docs/quality/testing-standard.md).
 - Testy mutacyjne `src/*.gs` (#253): próba na Linuksie, tylko `workflow_dispatch` w kontenerze bez sieci; kontrakt izolacji, kanarek i kontrola zerowa
   w [docs/quality/mutation.md](docs/quality/mutation.md). Nie uruchamiaj `stryker run` ani narzędzi z `scripts/mutation/` poza tym kontenerem

@@ -12,6 +12,9 @@ rules:
       - issue-audit.yml
       # pull_request_target: job review-ack pobiera wyłącznie jeden plik skryptu z gałęzi bazowej
       # (checkout bez ref), nic z PR nie jest wykonywane ani czytane z dysku; test pilnuje braku ref,
-      # odwołań do head PR i cache. issue_comment: job reevaluate filtruje autora (OWNER/MEMBER/
-      # COLLABORATOR oraz trzy boty), nie pobiera kodu i tylko ponawia przebieg review-ack.
+      # odwołań do head PR i cache; job audit-head pobiera z bazy tylko pięć plików skryptów kontroli
+      # (lista pilnowana przez test/audit-head-workflow.test.js) i czyta HEAD ze zdarzenia z API przebiegu,
+      # nie z payloadu. issue_comment: job reevaluate filtruje autora nowych komentarzy (OWNER/MEMBER/
+      # COLLABORATOR oraz trzy boty), a edycje i usunięcia przechodzą bez filtra (unieważniają werdykt),
+      # nie pobiera kodu i tylko ponawia przebieg review-gate (review-ack i audit-head).
       - review-gate.yml
