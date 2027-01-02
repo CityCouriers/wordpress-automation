@@ -28,7 +28,7 @@ Zielone wymaga wszystkich warunków naraz; wszystko inne jest czerwone (fail-clo
 | 6 | SHA z werdyktu to HEAD, albo od niego do HEAD prowadzą wyłącznie scalenia gałęzi bazowej | zwykły commit po werdykcie, scalenie dwóch commitów PR, rewrite historii (SHA spoza PR) |
 | 7 | Scalenia nie dotykają żadnego pliku PR (także rozwiązany konflikt) | scalenie zmienia plik z diffu PR albo jego poprzednią nazwę |
 | 8 | Zmiany PR (`baza...sha`) w obu punktach identyczne per plik: nazwa, status, poprzednia nazwa, łatka bez nagłówków `@@` (plik bez łatki: blob) | inna łatka, inny kontekst łatki, inny blob, plik dodany lub usunięty |
-| 9 | Dane kompletne | odpowiedź API z 300 plikami lub więcej (może być obcięta), plik bez łatki i bez bloba, każdy błąd API |
+| 9 | Dane kompletne | odpowiedź API z 300 plikami lub więcej (może być obcięta), plik bez łatki i bez bloba, każdy błąd API; brak pola wymaganego przez ocenę (patrz niżej) |
 
 „Ważny werdykt” liczy te same reguły co bramka audytu zgłoszeń: `parseCommand` (`scripts/quality/issue-audit-gate.js`)
 i `commentSide` (`scripts/quality/issue-audit-sides.js`): komenda w pierwszej niepustej, niewciętej linii, podpis zgodny
@@ -36,6 +36,24 @@ z aplikacją (`_— ChatGPT_` przez „ChatGPT Codex Connector”), autor OWNER,
 edytowany po publikacji (`lastEditedAt` z GraphQL; brak danych liczy się jak edycja) nie jest werdyktem. Kolejność komentarzy: data
 utworzenia, przy remisie identyfikator. Powód czerwonego wyniku jest zawsze jedną linią (nazwy plików z PR są danymi autora PR,
 a linia zaczynająca się od `::` jest poleceniem dla runnera).
+
+**Brak pola w odpowiedzi API nie jest potwierdzeniem** (audyt rundy 1). Odczyt (`audit-head-fetch.js`) nie ma wartości domyślnych,
+które czytałyby brak danych jak dobrą wiadomość. Pole wymagane, którego nie ma albo ma zły typ, przerywa odczyt (`odpowiedź API bez
+wymaganego pola …`), a `check()` zamienia to na czerwony wynik:
+
+| Pole | Brak pola, `null` albo zły typ | Uzasadnienie |
+| --- | --- | --- |
+| `files` (`compare`, commit scalenia) | błąd odczytu; poprawne `[]` jest kompletne | brak listy to nie „scalenie nie dotknęło plików” |
+| `filename`, `status` pliku | błąd odczytu | plik bez nazwy nie zostałby porównany ani dopasowany do plików PR |
+| `patch`, `sha` (blob), `previous_filename` pliku | opcjonalne z definicji API; plik bez łatki i bez bloba jest czerwony | binarne i duże pliki nie mają łatki |
+| `lastEditedAt` (GraphQL) | tylko jawny `null` to brak edycji; brak pola, pusty napis, zły typ i brak węzła to `unknown` (czerwone) | |
+| `id`, `body`, `author_association`, `created_at` komentarza | błąd odczytu | komentarz bez treści albo bez uprawnienia nie może być pominięty jako „nie cofa werdyktu” |
+| `performed_via_github_app` komentarza | jawny `null` (komentarz z `gh` albo przeglądarki) poprawny, brak pola błąd odczytu; obiekt bez `name` błąd | decyduje o stronie komentarza |
+| `sha`, `parents` (i `sha` rodzica) commitu PR | błąd odczytu | brak rodziców nie znaczy „commit bez rodziców” |
+| `head.sha`, `base.ref`, `commits`, `default_branch`, `object.sha` bazy | błąd odczytu | |
+| `body` PR | jawny `null` to pusta treść, brak pola błąd odczytu | treść decyduje o podpisie ChatGPT (warunek 3) |
+
+Pola potwierdzono na żywej odpowiedzi API (komentarze, PR, commity, commit): wszystkie wymagane pola występują zawsze, a `null` tylko tam, gdzie tabela go dopuszcza.
 
 **Jak pisać werdykt.** Jedno pełne SHA commitu PR (HEAD oceniany), np. `HEAD 0123…` w jednej linii. SHA bazy i innych obiektów
 (blob) nie przeszkadzają, ale drugi pełny SHA **commitu PR** (np. „poprzednio zaakceptowany …”) czyni werdykt niejednoznacznym,

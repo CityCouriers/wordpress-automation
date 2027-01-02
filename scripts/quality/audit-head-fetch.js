@@ -11,6 +11,12 @@
  *     wpisu w odpowiedzi GraphQL dostaje `unknown`, czyli liczy się jak edytowany
  *     (fail-closed), tak jak w bramce zgłoszeń.
  *
+ * Brak pola, którego ocena potrzebuje, nigdy nie czyta się jak potwierdzenie (#345, audyt
+ * rundy 1): pole wymagane, którego nie ma albo ma zły typ, to błąd odczytu (`field`),
+ * a jawny `null` jest przyjmowany tylko tam, gdzie API go zwraca z definicji (treść PR,
+ * aplikacja komentarza, brak edycji w GraphQL). Jedyna wartość domyślna to `EDIT_UNKNOWN`,
+ * czyli gałąź czerwona.
+ *
  * Każde wywołanie `gh` może rzucić wyjątek; kontrola traktuje go jako czerwony
  * wynik, nigdy jako zielony. Testy podstawiają `gh`, więc nic nie wychodzi do sieci.
  */
@@ -34,9 +40,28 @@ const COMMENTS_QUERY = `
     }
   }`;
 
-/** Nazwa aplikacji, przez którą powstał komentarz; '' dla `gh` albo przeglądarki. */
+const isString = value => typeof value === 'string';
+const isObject = value => value !== null && typeof value === 'object';
+const orNull = test => value => value === null || test(value);
+
+/** Pole wymagane: brak albo zły typ to błąd odczytu (czerwone), nigdy wartość domyślna. */
+function field(object, key, test, what) {
+  const value = isObject(object) ? object[key] : undefined;
+  if (!test(value)) throw new Error(`odpowiedź API bez wymaganego pola ${what}`);
+  return value;
+}
+
+/** Nazwa aplikacji, przez którą powstał komentarz; '' dla `gh` albo przeglądarki (jawny `null`). */
 function appName(entry) {
-  return (entry.performed_via_github_app || {}).name || '';
+  const app = field(entry, 'performed_via_github_app', orNull(isObject), 'performed_via_github_app');
+  return app ? field(app, 'name', isString, 'performed_via_github_app.name') : '';
+}
+
+/** Znacznik edycji: jawny `null` to brak edycji, napis to czas edycji, wszystko inne (także brak pola) to nieznany. */
+function editedOf(edited, id) {
+  const value = edited.get(id);
+  if (value === null) return '';
+  return isString(value) && value ? value : EDIT_UNKNOWN;
 }
 
 /** Ścieżka refa z zakodowanymi segmentami (nazwa gałęzi może mieć ukośniki). */
@@ -60,17 +85,17 @@ function editedById(repo, pr, gh) {
   }
 }
 
-/** Komentarze REST ze znacznikiem edycji z GraphQL; brak znacznika = nieznany. */
+/** Komentarze REST ze znacznikiem edycji z GraphQL; brak znacznika (także pola) = nieznany. */
 function readComments(repo, pr, gh) {
   const edited = editedById(repo, pr, gh);
   const pages = JSON.parse(gh(['api', '--paginate', '--slurp', `repos/${repo}/issues/${pr}/comments?per_page=100`]));
   return [].concat(...pages).map(comment => ({
-    id: comment.id,
-    body: comment.body || '',
-    authorAssociation: comment.author_association || '',
-    createdAt: comment.created_at || '',
+    id: field(comment, 'id', Number.isInteger, 'comment.id'),
+    body: field(comment, 'body', isString, 'comment.body'),
+    authorAssociation: field(comment, 'author_association', isString, 'comment.author_association'),
+    createdAt: field(comment, 'created_at', isString, 'comment.created_at'),
     app: appName(comment),
-    lastEditedAt: edited.has(comment.id) ? edited.get(comment.id) || '' : EDIT_UNKNOWN
+    lastEditedAt: editedOf(edited, comment.id)
   }));
 }
 
@@ -78,16 +103,16 @@ function readComments(repo, pr, gh) {
 function readCommits(repo, pr, gh) {
   const pages = JSON.parse(gh(['api', '--paginate', '--slurp', `repos/${repo}/pulls/${pr}/commits?per_page=100`]));
   return [].concat(...pages).map(commit => ({
-    sha: String(commit.sha).toLowerCase(),
-    parents: (commit.parents || []).map(parent => String(parent.sha).toLowerCase())
+    sha: field(commit, 'sha', isString, 'commit.sha').toLowerCase(),
+    parents: field(commit, 'parents', Array.isArray, 'commit.parents').map(parent => field(parent, 'sha', isString, 'commit.parents.sha').toLowerCase())
   }));
 }
 
 /** Plik z odpowiedzi API w kształcie, który czyta ocena. */
 function fileEntry(file) {
   return {
-    filename: file.filename,
-    status: file.status,
+    filename: field(file, 'filename', isString, 'file.filename'),
+    status: field(file, 'status', isString, 'file.status'),
     previous_filename: file.previous_filename,
     patch: file.patch,
     sha: file.sha
@@ -96,7 +121,8 @@ function fileEntry(file) {
 
 /** `{ files, complete }` z odpowiedzi zawierającej listę plików. */
 function filesOf(response) {
-  const files = (response.files || []).map(fileEntry);
+  // Brak listy to brak danych, nie pusta lista: poprawne `[]` zostaje kompletne.
+  const files = field(response, 'files', Array.isArray, 'files').map(fileEntry);
   return { files, complete: files.length < FILES_LIMIT };
 }
 
@@ -119,14 +145,17 @@ function makeApi(repo, baseSha, gh) {
  */
 function fetchInput(repo, pr, gh = run) {
   const pull = JSON.parse(gh(['api', `repos/${repo}/pulls/${pr}`]));
-  const baseSha = JSON.parse(gh(['api', `repos/${repo}/git/ref/heads/${refPath(pull.base.ref)}`])).object.sha;
-  const defaultBranch = JSON.parse(gh(['api', `repos/${repo}`])).default_branch;
+  const baseRef = field(field(pull, 'base', isObject, 'base'), 'ref', isString, 'base.ref');
+  const baseObject = JSON.parse(gh(['api', `repos/${repo}/git/ref/heads/${refPath(baseRef)}`]));
+  const baseSha = field(field(baseObject, 'object', isObject, 'object'), 'sha', isString, 'object.sha');
+  const defaultBranch = field(JSON.parse(gh(['api', `repos/${repo}`])), 'default_branch', isString, 'default_branch');
   const input = {
-    headSha: String(pull.head.sha).toLowerCase(),
-    baseRef: pull.base.ref,
+    headSha: field(field(pull, 'head', isObject, 'head'), 'sha', isString, 'head.sha').toLowerCase(),
+    baseRef,
     defaultBranch,
-    prBody: pull.body || '',
-    commitCount: pull.commits,
+    // Pusta treść PR to jawny `null`; brak pola to brak danych (treść decyduje o podpisie ChatGPT).
+    prBody: field(pull, 'body', orNull(isString), 'body') || '',
+    commitCount: field(pull, 'commits', Number.isInteger, 'commits'),
     commits: readCommits(repo, pr, gh),
     comments: readComments(repo, pr, gh)
   };

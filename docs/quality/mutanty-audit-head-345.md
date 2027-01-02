@@ -20,7 +20,12 @@ usuwają plików, ale pomiar na kopii wykonano mimo to. Windows 11, Node 24.15.0
 | 4. jednoprocesowy (1 proces) | kod sha256 `f34683e68ff734ec88d1ea45d73527ac6cc0bca57a090a8d12c93741b50d4d99` | 479 mutantów: 473 zabite, 1 ocalały (warunek w `byCreation`), 5 Timeout; raport sha256 `127bd12418ae33b218e9ade741fe93f8c6b0de02173efd1fd46c579238da0321` |
 | **5. końcowy (4 procesy)** | kod j.w., testy `audit-head.test.js` sha256 `ae3a0dc0ac91be219fce1d38d801818e126a6976d3fc2bf1fb7d933367d219ee`, `audit-head-fetch.test.js` `60833f0c56bbb88831290d332615c06607c23843ecdadbb361a3f47fdab18a6f`, `audit-head-workflow.test.js` `2e1bb04eefc5d64748a052be7b168e7bec18e5c3a8684df88d519678793204ca` (kopia identyczna z drzewem, sprawdzone `cmp`) | **479 mutantów: 474 zabitych, 5 Timeout, 0 ocalałych**; raport sha256 `4e547b598f55fa4d6050aa2861147394b7140db885a49c0cf0252fcf05dc88e7` |
 
-Pliki kodu w pomiarach 4 i 5: `audit-head.js` sha256 `f34683e68ff734ec88d1ea45d73527ac6cc0bca57a090a8d12c93741b50d4d99`, `audit-head-fetch.js` sha256 `0242a32a40b3a6f3e3e06b7479c32b587d80962128336582554bd883d7b7edb5`.
+Pliki kodu w pomiarach 4 i 5 (pomiar 6 poniżej zmienił tylko `audit-head-fetch.js`): `audit-head.js` sha256 `f34683e68ff734ec88d1ea45d73527ac6cc0bca57a090a8d12c93741b50d4d99`, `audit-head-fetch.js` sha256 `0242a32a40b3a6f3e3e06b7479c32b587d80962128336582554bd883d7b7edb5`.
+
+| 6. runda 2 audytu GPT (4 procesy, cały zakres) | po poprawce braków pól (niżej): `audit-head-fetch.js` sha256 `920075c9be786c6efd5d34d6b34ec0138c5d31ae7523b389e66b4d6fd72a26b1`, `audit-head.js` bez zmian (`f34683e6…4d99`), testy `audit-head-fetch.test.js` `6f29c170d41763a92f76446302e06b579ea008e9c7bd6198850137f355733de2`, `audit-head.test.js` `0223dabb776b75882650bd0d7bf9f21db88def4dbd0b34ad4ce96a05ae51bead`, `audit-head-workflow.test.js` bez zmian (kopia identyczna z drzewem, `cmp`) | **525 mutantów: 520 zabitych, 5 Timeout, 0 ocalałych**; raport sha256 `0a645183dd5b2768e66dbeb72a4db02771c67f7261273a9203f6491d1f01a6dc` |
+| 6a. powtórka jednoprocesowa samego `audit-head-fetch.js` | j.w. | 162 mutanty: 159 zabitych, 3 Timeout (te same co w pomiarze 6), 0 ocalałych; raport sha256 `2173ea96c62b4f291757f6cf46140fbd48cf75a6bb1fa531683d74cf9d934dce` |
+
+Pierwszy bieg pomiaru 6 pozostawił jednego ocalałego (etykieta błędu `performed_via_github_app.name`, napis niesprawdzany w teście); zabity asercją na komunikat, pomiar powtórzono na stanie końcowym (wiersz 6).
 
 Pomiar 4 był przed dodaniem jednego testu (kolejność komentarzy o tym samym czasie); kod w pomiarach 4 i 5 jest ten sam.
 
@@ -33,9 +38,13 @@ Poprawki kodu dla mutantów (kod martwy albo równoważny zastąpiono prostszym,
 
 **Żaden mutant nie został uznany za równoważny**, więc osobny audyt równoważności nie jest potrzebny.
 
+## Poprawka rundy 2 (audyt GPT rundy 1): brak pola nie jest potwierdzeniem
+
+Audyt wskazał dwa miejsca, gdzie brak pola w odpowiedzi API czytał się jak potwierdzenie (brak listy plików jako kompletna pusta lista; brak `lastEditedAt` jak brak edycji). Przejrzano wszystkie wartości domyślne w `audit-head-fetch.js` i rozstrzygnięto je jedną regułą: pole wymagane, którego nie ma albo ma zły typ, przerywa odczyt (czerwone); jawny `null` jest przyjmowany tylko tam, gdzie API go zwraca z definicji. Tabela pól: [audit-head.md](audit-head.md). Trzeci przypadek tej samej klasy (brak `author_association` odrzucał późniejszy `/audit-changes` jako nieuprawniony) naprawiony tą samą regułą. Testy parami (pole obecne / brak) w `test/audit-head-fetch.test.js` i end-to-end w `test/audit-head.test.js`; 11 z nich pada na kodzie sprzed poprawki (sprawdzone wykonaniem).
+
 ## Timeouty
 
-Pięć mutantów kończy się limitem czasu: `scripts/quality/audit-head-fetch.js` 52:12 (puste ciało `for (;;)` w `editedById`), 58:9 (warunek
+Pięć mutantów kończy się limitem czasu (w pomiarze 6 numery wierszy `audit-head-fetch.js` przesunęły się o 25: 52:12 → 77:12, 58:9 → 83:9; pętle bez zmian): `scripts/quality/audit-head-fetch.js` 52:12 (puste ciało `for (;;)` w `editedById`), 58:9 (warunek
 `hasNextPage` bez negacji oraz zastąpiony `false`), `scripts/quality/audit-head.js` 99:23 (puste ciało `while (todo.length)` w `ancestorsIn`)
 i 112:31 (puste ciało `while (current !== verdict)` w `walkBaseMerges`). Trzy dowody wymagane regułą właściciela (pkt 7 sekcji „Mutacje najpierw”):
 

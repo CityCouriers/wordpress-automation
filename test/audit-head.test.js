@@ -683,3 +683,78 @@ describe('komunikaty i granice porównania plików (pomiar mutacyjny)', () => {
     }
   });
 });
+
+describe('brak pola w odpowiedzi API nie jest potwierdzeniem (audyt rundy 1): pary obecne / brak', () => {
+  const REPO = 'o/r';
+  // c1 (werdykt) <- c2 (HEAD = czyste scalenie bazy m5); później ewentualny komentarz.
+  const HEAD = c(2);
+  const ENV = { EXPECTED_HEAD: HEAD };
+  const FILE = { filename: 'a.js', status: 'modified', patch: '@@ -1 +1 @@\n-x\n+y', sha: 'blob-a' };
+  /** Atrapa `gh`: dane w kształcie API; `tweak` zmienia trasy, `nodes` to odpowiedź GraphQL. */
+  function gh({ tweak = () => {}, nodes = [{ databaseId: 1, lastEditedAt: null }], extra = [] } = {}) {
+    const verdict = { id: 1, body: `/audit-ok\n\nHEAD ${c(1)}${SIG}`, author_association: 'MEMBER', created_at: '2026-12-28T10:00:00Z', performed_via_github_app: { name: GPT_APP } };
+    const routes = {
+      'repos/o/r': { default_branch: 'main' },
+      'repos/o/r/pulls/7': { head: { sha: HEAD }, base: { ref: 'main' }, body: 'Opis', commits: 2 },
+      'repos/o/r/git/ref/heads/main': { object: { sha: m(1) } },
+      'repos/o/r/pulls/7/commits?per_page=100': [[{ sha: c(1), parents: [{ sha: m(0) }] }, { sha: c(2), parents: [{ sha: c(1) }, { sha: m(5) }] }]],
+      'repos/o/r/issues/7/comments?per_page=100': [[verdict, ...extra]],
+      [`repos/o/r/compare/${m(1)}...${c(1)}`]: { files: [FILE] },
+      [`repos/o/r/compare/${m(1)}...${c(2)}`]: { files: [FILE] },
+      [`repos/o/r/commits/${c(2)}`]: { files: [{ filename: 'base-only.js', status: 'modified', patch: '@@\n+z', sha: 'blob-b' }] }
+    };
+    tweak(routes);
+    return args => {
+      if (args.includes('graphql')) return JSON.stringify({ data: { repository: { pullRequest: { comments: { pageInfo: { hasNextPage: false }, nodes } } } } });
+      return JSON.stringify(routes[args.find(a => a.startsWith('repos/'))]);
+    };
+  }
+  const later = overrides => ({ id: 2, body: '/audit-changes\n\nuwagi', author_association: 'MEMBER', created_at: '2026-12-28T10:05:00Z', performed_via_github_app: null, ...overrides });
+  const withoutKey = (object, key) => Object.fromEntries(Object.entries(object).filter(([k]) => k !== key));
+  const red = (result, pattern) => {
+    assert.equal(result.ok, false, result.reason);
+    assert.match(result.reason, pattern);
+  };
+
+  test('układ bazowy (werdykt na c1, HEAD to czyste scalenie bazy) jest zielony', () => {
+    const r = check(REPO, '7', ENV, gh());
+    assert.equal(r.ok, true, r.reason);
+    assert.equal(r.verdict, c(1));
+  });
+
+  test('lista plików: poprawna pusta lista scalenia zielona, brak pola albo null czerwone (compare i commit scalenia)', () => {
+    assert.equal(check(REPO, '7', ENV, gh({ tweak: r => { r[`repos/o/r/commits/${c(2)}`] = { files: [] }; } })).ok, true);
+    for (const bad of [{}, { files: null }]) {
+      red(check(REPO, '7', ENV, gh({ tweak: r => { r[`repos/o/r/commits/${c(2)}`] = bad; } })), /błąd odczytu stanu PR: .*files/);
+      red(check(REPO, '7', ENV, gh({ tweak: r => { r[`repos/o/r/compare/${m(1)}...${c(2)}`] = bad; } })), /błąd odczytu stanu PR: .*files/);
+      red(check(REPO, '7', ENV, gh({ tweak: r => { r[`repos/o/r/compare/${m(1)}...${c(1)}`] = bad; } })), /błąd odczytu stanu PR: .*files/);
+    }
+  });
+
+  test('znacznik edycji werdyktu: jawny null zielony, brak pola i wpis z datą czerwone', () => {
+    assert.equal(check(REPO, '7', ENV, gh({ nodes: [{ databaseId: 1, lastEditedAt: null }] })).ok, true);
+    red(check(REPO, '7', ENV, gh({ nodes: [{ databaseId: 1 }] })), /edytowany albo nie ma danych o edycji/);
+    red(check(REPO, '7', ENV, gh({ nodes: [] })), /edytowany albo nie ma danych o edycji/);
+    red(check(REPO, '7', ENV, gh({ nodes: [{ databaseId: 1, lastEditedAt: '2026-12-28T11:00:00Z' }] })), /edytowany/);
+  });
+
+  test('późniejszy /audit-changes: pole author_association obecne (NONE: ignorowany z założenia, MEMBER: cofa), brak pola czerwone', () => {
+    const nodes = [{ databaseId: 1, lastEditedAt: null }, { databaseId: 2, lastEditedAt: null }];
+    assert.equal(check(REPO, '7', ENV, gh({ nodes, extra: [later({ author_association: 'NONE' })] })).ok, true);
+    red(check(REPO, '7', ENV, gh({ nodes, extra: [later({ author_association: 'MEMBER' })] })), /mógł go cofnąć/);
+    red(check(REPO, '7', ENV, gh({ nodes, extra: [withoutKey(later(), 'author_association')] })), /błąd odczytu stanu PR: .*author_association/);
+  });
+
+  test('późniejszy komentarz: brak treści, daty albo aplikacji to czerwone, komplet pól z jawnym null zielony', () => {
+    const nodes = [{ databaseId: 1, lastEditedAt: null }, { databaseId: 2, lastEditedAt: null }];
+    assert.equal(check(REPO, '7', ENV, gh({ nodes, extra: [later({ body: 'zwykły komentarz' })] })).ok, true);
+    for (const key of ['body', 'created_at', 'performed_via_github_app']) {
+      red(check(REPO, '7', ENV, gh({ nodes, extra: [withoutKey(later({ body: 'zwykły komentarz' }), key)] })), new RegExp('błąd odczytu stanu PR: .*' + key));
+    }
+  });
+
+  test('commit bez pola parents albo PR bez pola commits: czerwone zamiast ocenianego łańcucha', () => {
+    red(check(REPO, '7', ENV, gh({ tweak: r => { r['repos/o/r/pulls/7/commits?per_page=100'] = [[{ sha: c(1), parents: [{ sha: m(0) }] }, { sha: c(2) }]]; } })), /commit\.parents/);
+    red(check(REPO, '7', ENV, gh({ tweak: r => { delete r['repos/o/r/pulls/7'].commits; } })), /pola commits/);
+  });
+});
